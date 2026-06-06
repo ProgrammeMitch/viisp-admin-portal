@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VIISP Data Ingestion Portal</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+
+<body class="bg-gray-50 text-gray-800 font-sans p-8">
+
+    <div class="max-w-3xl mx-auto">
+        <header class="mb-8 border-b pb-4">
+            <h1 class="text-3xl font-bold text-gray-900">VIISP Admin Portal</h1>
+            <p class="text-gray-500">BIM Metadata & Geometry Extraction Pipeline</p>
+        </header>
+
+        <div id="uploadSection" class="bg-white p-8 rounded-lg shadow-sm border border-gray-200">
+            <h2 class="text-xl font-semibold mb-4">Upload Architectural Model</h2>
+            <div class="border-2 border-dashed border-gray-300 rounded-lg p-10 text-center hover:bg-gray-50 transition">
+                <input type="file" id="ifcInput" accept=".ifc" class="hidden" />
+                <label for="ifcInput" class="cursor-pointer">
+                    <div id="fileStatusText" class="text-blue-600 font-medium text-lg mb-2">Click to select an .IFC file
+                    </div>
+                    <div class="text-gray-400 text-sm">Supports native exports from Revit and Archicad</div>
+                </label>
+            </div>
+            <button id="uploadBtn"
+                class="mt-6 w-full bg-blue-600 text-white font-semibold py-3 rounded-md hover:bg-blue-700 disabled:bg-gray-400 transition"
+                disabled>
+                Extract Data & Convert Geometry
+            </button>
+        </div>
+
+        <div id="loadingState" class="hidden text-center p-12">
+            <div
+                class="animate-spin inline-block w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full mb-4">
+            </div>
+            <p class="text-lg font-medium text-gray-700">Harvesting BIM Data...</p>
+            <p class="text-sm text-gray-500">Applying Draco compression to geometry. This may take a moment.</p>
+        </div>
+
+        <div id="verificationSection"
+            class="hidden bg-white p-8 rounded-lg shadow-md border-l-4 border-yellow-400 mt-6">
+            <h2 class="text-xl font-bold mb-2">Human Verification Required</h2>
+            <p class="text-gray-600 mb-6 text-sm">Please verify the extracted COBie parameters before injecting into the
+                VIISP Tool database.</p>
+
+            <div class="grid grid-cols-3 gap-4 bg-gray-50 p-4 rounded border mb-6">
+                <div>
+                    <span class="text-xs text-gray-500 block uppercase tracking-wider">Database ID</span>
+                    <strong id="v-id" class="text-gray-900 block mt-1"></strong>
+                </div>
+                <div>
+                    <span class="text-xs text-gray-500 block uppercase tracking-wider">Asset Type</span>
+                    <select id="v-type"
+                        class="border rounded px-2 py-1 w-full mt-1 bg-white font-medium text-blue-600 focus:ring-blue-500 focus:border-blue-500">
+                        <option value="Item">Movable Item</option>
+                        <option value="Environment">Environment / Room</option>
+                    </select>
+                </div>
+                <div>
+                    <span class="text-xs text-gray-500 block uppercase tracking-wider">Manufacturer</span>
+                    <strong id="v-manufacturer" class="text-gray-900 block mt-1"></strong>
+                </div>
+                <div class="col-span-3">
+                    <span class="text-xs text-gray-500 block uppercase tracking-wider">Item Name</span>
+                    <strong id="v-name" class="text-gray-900 block mt-1"></strong>
+                </div>
+
+                <div class="col-span-3 grid grid-cols-3 gap-4 border-t pt-4 mt-2">
+                    <div>
+                        <span class="text-xs text-gray-500 block uppercase tracking-wider">Width (m)</span>
+                        <strong id="v-width" class="text-gray-900 block mt-1"></strong>
+                    </div>
+                    <div>
+                        <span class="text-xs text-gray-500 block uppercase tracking-wider">Height (m)</span>
+                        <strong id="v-height" class="text-gray-900 block mt-1"></strong>
+                    </div>
+                    <div>
+                        <span class="text-xs text-gray-500 block uppercase tracking-wider">Depth (m)</span>
+                        <strong id="v-depth" class="text-gray-900 block mt-1"></strong>
+                    </div>
+                </div>
+            </div>
+
+            <div class="flex gap-4">
+                <button id="discardBtn"
+                    class="w-1/3 bg-gray-200 text-gray-800 font-semibold py-3 rounded-md hover:bg-gray-300 transition">Discard</button>
+                <button id="publishBtn"
+                    class="w-2/3 bg-green-600 text-white font-semibold py-3 rounded-md hover:bg-green-700 transition">Confirm
+                    & Publish to Cloud</button>
+            </div>
+        </div>
+    </div>
+
+
+    <script>
+        const ifcInput = document.getElementById('ifcInput');
+        const uploadBtn = document.getElementById('uploadBtn');
+        const uploadSection = document.getElementById('uploadSection');
+        const loadingState = document.getElementById('loadingState');
+        const verificationSection = document.getElementById('verificationSection');
+
+        let pendingDatabaseEntry = null; // Holds the JSON while we wait for the human
+
+        const fileStatusText = document.getElementById('fileStatusText'); // Grab the new text element
+
+        // NEW: Centralized UI Reset Function
+        function resetPortal() {
+            pendingDatabaseEntry = null;
+            ifcInput.value = ''; // Clears the file from memory
+            uploadBtn.disabled = true;
+
+            // Reset the dropzone text and color back to default
+            fileStatusText.innerText = 'Click to select an .IFC file';
+            fileStatusText.classList.replace('text-green-600', 'text-blue-600');
+
+            // Hide the verification card and show the upload box again
+            verificationSection.classList.add('hidden');
+            uploadSection.classList.remove('hidden');
+        }
+
+        // 1. Reactive File Selection
+        ifcInput.addEventListener('change', () => {
+            if (ifcInput.files.length > 0) {
+                uploadBtn.disabled = false;
+
+                // Fun UX: Show the file name and change the text color to green to indicate success!
+                fileStatusText.innerText = `Selected: ${ifcInput.files[0].name}`;
+                fileStatusText.classList.replace('text-blue-600', 'text-green-600');
+            } else {
+                // Failsafe in case they open the dialog and click cancel
+                uploadBtn.disabled = true;
+                fileStatusText.innerText = 'Click to select an .IFC file';
+                fileStatusText.classList.replace('text-green-600', 'text-blue-600');
+            }
+        });
+
+        // Step 1: Upload & Extract
+        uploadBtn.addEventListener('click', async () => {
+            const file = ifcInput.files[0];
+            if (!file) return;
+
+            const formData = new FormData();
+            formData.append('ifcFile', file);
+
+            // UI Swaps
+            uploadSection.classList.add('hidden');
+            loadingState.classList.remove('hidden');
+
+            try {
+                const response = await fetch('http://localhost:3000/api/upload-ifc', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const result = await response.json();
+
+                if (result.status === 'success') {
+                    pendingDatabaseEntry = result.data;
+
+                    // Populate the Verification Card (Read-Only)
+                    document.getElementById('v-id').innerText = pendingDatabaseEntry.id;
+                    document.getElementById('v-type').value = pendingDatabaseEntry.type; // Dropdown remains .value
+                    document.getElementById('v-name').innerText = pendingDatabaseEntry.name;
+                    document.getElementById('v-manufacturer').innerText = pendingDatabaseEntry.manufacturer;
+
+                    document.getElementById('v-width').innerText = pendingDatabaseEntry.dimensions.width;
+                    document.getElementById('v-height').innerText = pendingDatabaseEntry.dimensions.height;
+                    document.getElementById('v-depth').innerText = pendingDatabaseEntry.dimensions.depth;
+                    loadingState.classList.add('hidden');
+                    verificationSection.classList.remove('hidden');
+                } else {
+                    throw new Error(result.message);
+                }
+            } catch (error) {
+                alert("Pipeline Error: " + error.message);
+                loadingState.classList.add('hidden');
+                uploadSection.classList.remove('hidden');
+            }
+        });
+
+        // Step 2: Publish (Strictly Read-Only Data)
+        document.getElementById('publishBtn').addEventListener('click', async () => {
+
+            // 1. Lock the UI
+            const originalBtnText = publishBtn.innerText;
+            publishBtn.innerText = "Deploying to Cloud...";
+            publishBtn.disabled = true;
+            document.getElementById('discardBtn').disabled = true;
+
+            // 2. ONLY grab the structural Type routing. Everything else is untouched.
+            pendingDatabaseEntry.type = document.getElementById('v-type').value;
+
+            try {
+                // 3. Send the pristine data to the Publisher Service
+                const response = await fetch('http://localhost:3000/api/publish', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(pendingDatabaseEntry)
+                });
+                // ... (rest of the publish logic remains exactly the same)
+
+                const result = await response.json();
+
+                if (result.status === 'success') {
+                    // Success UI Reset
+                    alert("✅ Enterprise Injection Complete!\n\nThe item is now live in the cloud and synced to the VIISP Tool.");
+                    resetPortal();
+                } else {
+                    throw new Error(result.message);
+                }
+            } catch (error) {
+                alert("Deployment Error: " + error.message);
+            } finally {
+                // Unlock the UI
+                publishBtn.innerText = originalBtnText;
+                publishBtn.disabled = false;
+                document.getElementById('discardBtn').disabled = false;
+            }
+        });
+
+        // Step 3: Discard & Reset UI
+        document.getElementById('discardBtn').addEventListener('click', () => {
+            resetPortal();
+        });
+    </script>
+</body>
+
+</html>

@@ -1,0 +1,4 @@
+node_modules/
+temp/
+.env
+firebase-service-account.json
